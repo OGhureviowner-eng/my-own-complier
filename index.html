@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simple Lisp-like to C Compiler Demo</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; background: #f0f0f0; }
+        textarea, pre { width: 100%; height: 200px; margin: 10px 0; padding: 10px; font-family: monospace; font-size: 14px; }
+        button { padding: 10px 20px; font-size: 16px; }
+        .container { max-width: 800px; margin: auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 0 10px rgba(0,0,0,0.1); }
+        h1 { text-align: center; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>Simple Compiler Demo</h1>
+        <p>Enter Lisp-like code (e.g., (add 2 (subtract 4 2))) and compile to C-like code.</p>
+        <textarea id="input" placeholder="Type your code here...&#10;&#10;Example:&#10;(add 5 (multiply 3 4))">(add 2 (subtract 4 2))</textarea>
+        <button onclick="compileCode()">Compile</button>
+        <h2>Output (Compiled C-like code):</h2>
+        <pre id="output"></pre>
+    </div>
+
+    <script>
+        // Super Tiny Compiler (adapted from https://github.com/jamiebuilds/the-super-tiny-compiler)
+        // Compiles simple Lisp-style: (add 1 2) -> add(1, 2);
+
+        function tokenizer(input) {
+            let current = 0;
+            let tokens = [];
+
+            while (current < input.length) {
+                let char = input[current];
+
+                if (char === '(') {
+                    tokens.push({ type: 'paren', value: '(' });
+                    current++;
+                    continue;
+                }
+
+                if (char === ')') {
+                    tokens.push({ type: 'paren', value: ')' });
+                    current++;
+                    continue;
+                }
+
+                if (/\s/.test(char)) {
+                    current++;
+                    continue;
+                }
+
+                if (/\d/.test(char)) {
+                    let value = '';
+                    while (/\d/.test(char)) {
+                        value += char;
+                        char = input[++current];
+                    }
+                    tokens.push({ type: 'number', value });
+                    continue;
+                }
+
+                if (/[a-z]/i.test(char)) {
+                    let value = '';
+                    while (/[a-z]/i.test(char)) {
+                        value += char;
+                        char = input[++current];
+                    }
+                    tokens.push({ type: 'name', value });
+                    continue;
+                }
+
+                throw new TypeError('Unknown char: ' + char);
+            }
+
+            return tokens;
+        }
+
+        function parser(tokens) {
+            let current = 0;
+
+            function walk() {
+                let token = tokens[current];
+
+                if (token.type === 'number') {
+                    current++;
+                    return { type: 'NumberLiteral', value: token.value };
+                }
+
+                if (token.type === 'paren' && token.value === '(') {
+                    current++;
+                    token = tokens[current];
+
+                    let node = { type: 'CallExpression', name: token.value, params: [] };
+
+                    current++;
+                    token = tokens[current];
+
+                    while (token.type !== 'paren' || (token.type === 'paren' && token.value !== ')')) {
+                        node.params.push(walk());
+                        token = tokens[current];
+                    }
+
+                    current++;
+                    return node;
+                }
+
+                throw new TypeError(token.type);
+            }
+
+            let ast = { type: 'Program', body: [] };
+
+            while (current < tokens.length) {
+                ast.body.push(walk());
+            }
+
+            return ast;
+        }
+
+        function traverser(ast, visitor) {
+            function traverseArray(array, parent) {
+                array.forEach(child => traverseNode(child, parent));
+            }
+
+            function traverseNode(node, parent) {
+                let method = visitor[node.type];
+
+                if (method && method.enter) {
+                    method.enter(node, parent);
+                }
+
+                switch (node.type) {
+                    case 'Program':
+                        traverseArray(node.body, node);
+                        break;
+                    case 'CallExpression':
+                        traverseArray(node.params, node);
+                        break;
+                    case 'NumberLiteral':
+                        break;
+                    default:
+                        throw new TypeError(node.type);
+                }
+
+                if (method && method.exit) {
+                    method.exit(node, parent);
+                }
+            }
+
+            traverseNode(ast, null);
+        }
+
+        function transformer(ast) {
+            let newAst = { type: 'Program', body: [] };
+
+            ast._context = newAst.body;
+
+            traverser(ast, {
+                NumberLiteral: {
+                    enter(node, parent) {
+                        parent._context.push({ type: 'NumberLiteral', value: node.value });
+                    }
+                },
+
+                CallExpression: {
+                    enter(node, parent) {
+                        let expression = { type: 'CallExpression', callee: { type: 'Identifier', name: node.name }, arguments: [] };
+
+                        node._context = expression.arguments;
+
+                        if (parent.type !== 'CallExpression') {
+                            expression = { type: 'ExpressionStatement', expression };
+                        }
+
+                        parent._context.push(expression);
+                    }
+                }
+            });
+
+            return newAst;
+        }
+
+        function codeGenerator(node) {
+            switch (node.type) {
+                case 'Program':
+                    return node.body.map(codeGenerator).join('\n');
+
+                case 'ExpressionStatement':
+                    return codeGenerator(node.expression) + ';';
+
+                case 'CallExpression':
+                    return codeGenerator(node.callee) + '(' + node.arguments.map(codeGenerator).join(', ') + ')';
+
+                case 'Identifier':
+                    return node.name;
+
+                case 'NumberLiteral':
+                    return node.value;
+
+                default:
+                    throw new TypeError(node.type);
+            }
+        }
+
+        function compiler(input) {
+            let tokens = tokenizer(input);
+            let ast = parser(tokens);
+            let newAst = transformer(ast);
+            let output = codeGenerator(newAst);
+            return output;
+        }
+
+        function compileCode() {
+            const input = document.getElementById('input').value.trim();
+            if (!input) {
+                document.getElementById('output').textContent = 'Please enter some code!';
+                return;
+            }
+            try {
+                const output = compiler(input);
+                document.getElementById('output').textContent = output;
+            } catch (e) {
+                document.getElementById('output').textContent = 'Error: ' + e.message;
+            }
+        }
+
+        // Run on load for example
+        compileCode();
+    </script>
+</body>
+</html>
